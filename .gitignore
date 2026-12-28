@@ -4,6 +4,11 @@ dist
 *.wav
 *.mp3
 *.flac
+*.aif
 *.aiff
+*.aac
+*.ogg
+*.opus
+*.mp4
 *.m4a
 __pycache__

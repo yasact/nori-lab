@@ -3,12 +3,13 @@
 # dependencies = ["audio-separator[cpu]==0.49.2", "beat-this==1.1.0", "numpy", "scipy", "soundfile"]
 # ///
 """バンドの録音（4ビート）から、サックスとベースが拍のどこにいるかを測る。使い方と精度は README.md。"""
-import argparse, hashlib, logging, json, os, subprocess, sys, urllib.parse
+import argparse, hashlib, json, logging, os, subprocess, sys, tempfile, urllib.parse, warnings
 from pathlib import Path
 import numpy as np
 import soundfile as sf
 from scipy.ndimage import maximum_filter1d, median_filter
 
+warnings.filterwarnings("ignore", "All-NaN")  # 測れない拍は nan のまま進めて、report で「測れなかった」と出す
 SR = 44100
 HOP, WIN = 220, 1024  # 5ms / 23ms
 os.environ.setdefault("TQDM_DISABLE", "1")
@@ -86,7 +87,7 @@ def sax_onsets(x):
         i = int(c * SR / HOP)
         lo = max(0, i - r)
         v = (lo + np.argmax(d[lo:i + r + 1]) + off) * HOP / SR
-        if not len(t) or abs(t - v).min() > 0.05:
+        if all(abs(u - v) > 0.05 for u in (*t, *extra)):
             extra.append(v)
     return np.sort(np.concatenate([t, extra]))
 
@@ -97,9 +98,13 @@ def separate(wav, model, key, wanted):
     d = CACHE / key
     if not all((d / f"{v}.wav").exists() for v in wanted.values()):
         from audio_separator.separator import Separator
-        s = Separator(output_dir=str(d), model_file_dir=str(CACHE / "models"), log_level=logging.WARNING, normalization_threshold=1.0, sample_rate=SR)
-        s.load_model(model)
-        s.separate(str(wav), dict(wanted))
+        d.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=d) as tmp:  # 途中で止めても、書きかけを次回使わない
+            s = Separator(output_dir=tmp, model_file_dir=str(CACHE / "models"), log_level=logging.WARNING, normalization_threshold=1.0, sample_rate=SR)
+            s.load_model(model)
+            s.separate(str(wav), dict(wanted))
+            for v in wanted.values():
+                os.replace(f"{tmp}/{v}.wav", d / f"{v}.wav")
     return {v: d / f"{v}.wav" for v in wanted.values()}
 
 
@@ -117,13 +122,15 @@ def stems_of(src, start, end):
     mix = d / "mix.wav"
     if not mix.exists():
         cut = ["-ss", str(start)] + (["-to", str(end)] if end else [])
-        subprocess.run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-ac", "2", "-ar", str(SR), str(mix)], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-ac", "2", "-ar", str(SR), str(d / "part.wav")], check=True)
+        os.replace(d / "part.wav", mix)
     r = separate(mix, DEMUCS, key, {"Drums": "drums", "Bass": "bass", "Other": "other", "Vocals": "vocals"})
     r |= separate(mix, WIND, key, {"Woodwinds": "wind", "No Woodwinds": "nowind"})
     b = d / "beats.json"
     if not b.exists():
         from beat_this.inference import File2Beats
-        b.write_text(json.dumps([list(map(float, v)) for v in File2Beats(device="cpu", dbn=False)(str(mix))]))
+        (d / "part.json").write_text(json.dumps([list(map(float, v)) for v in File2Beats(device="cpu", dbn=False)(str(mix))]))
+        os.replace(d / "part.json", b)
     return {k: load(p) for k, p in r.items()}, np.array(json.loads(b.read_text())[0])
 
 
@@ -171,7 +178,8 @@ def steady_beats(beats, bass_t, drum_t):
     """速い曲では拍検出が途中で裏に滑る。ベース・ドラム・拍検出の 3 つを証拠にして、テンポがほぼ一定で
     いちばんつじつまの合う拍の列を選び直す（Ellis 2007 の動的計画法）"""
     iv = np.diff(beats)
-    T = iv[abs(iv / np.median(iv) - 1) < 0.15].mean()
+    mid = np.percentile(iv, 50, method="nearest")  # median だと 2 種類の間隔が同数のとき、どちらでもない値になる
+    T = iv[abs(iv / mid - 1) < 0.15].mean()
     dt = 0.005
     n = int((max(beats[-1], bass_t.max(initial=0), drum_t.max(initial=0)) + T) / dt) + 1
     x = np.arange(n) * dt
@@ -237,7 +245,7 @@ def analyze(sax, bass, drums, beats, bpm=None):
             j = j[np.argmin(abs(ph[j] - m))]
             k = j + 1
             pair = k < len(ph) and 0.35 <= ph[k] - ph[j] <= 0.85
-            pair = pair and (k + 1 >= len(ph) or ph[k + 1] - ph[k] > 0.12) and (j == 0 or ph[j] - ph[j - 1] > 0.12)
+            pair = pair and (k + 1 >= len(ph) or ph[k + 1] - ph[j] >= 0.8) and (j == 0 or ph[j] - ph[j - 1] > 0.12)
             if not pair:
                 why["8分音符2つの形でない（長い音・3連・16分など）"] += last
                 continue
@@ -246,7 +254,7 @@ def analyze(sax, bass, drums, beats, bpm=None):
             m = float(np.median([r[1] for r in rows]))
     r = np.array(rows).reshape(-1, 4)
     return dict(beats=n, bpm=60 / np.nanmedian(T) if ok.any() else np.nan, idx=r[:, 0].astype(int),
-                lag=r[:, 1], hane=r[:, 2], ura=r[:, 1] + r[:, 2], lag_bass=r[:, 3], bass=((b - ride) / T)[ok], why=why, times=times)
+                lag=r[:, 1], hane=r[:, 2], ura=r[:, 1] + r[:, 2], lag_bass=r[:, 3], bass=((b - ride) / T)[ok], why=why, times=times, hint=bpm)
 
 
 def stat(v):
@@ -262,13 +270,15 @@ def stat(v):
 def report(r, name=""):
     q = {k: stat(r[k]) for k in ("lag", "hane", "ura", "bass", "lag_bass")}
     bpm, n = r["bpm"], q["lag"]["n"]
-    out = [f"テンポ {bpm:.0f} bpm" + ({2: "（拍検出が半分で数えていたので倍にした）", 0.5: "（拍検出が倍で数えていたので半分にした）"}.get(r["times"], ""))]
+    out = ["テンポ " + (f"{bpm:.0f} bpm" if np.isfinite(bpm) else "測れなかった") + ({2: "（拍検出が半分で数えていたので倍にした）", 0.5: "（拍検出が倍で数えていたので半分にした）"}.get(r["times"], ""))]
     label = dict(lag="遅れ値（ドラム基準・アプリと同じ）", lag_bass="遅れ値（ベース基準・論文と同じ）", hane="ハネ値", ura="裏拍値（ドラム基準）", bass="ベースの位置（ドラム基準）")
     for k, l in label.items():
         v = q[k]
         out.append(f"{l}: " + ("測れなかった" if v["median"] is None else
                    f"{v['median']:+.3f} 拍（{v['median'] * 6e4 / bpm:+.0f} ms）  95%の幅 {v['ci'][0]:+.3f}〜{v['ci'][1]:+.3f}  ばらつき SD {v['sd']:.3f}  音 {v['n']}"))
     out.append(f"使えた8分音符の組 {n} / 全部で {r['beats']} 拍。外した拍: " + "、".join(f"{k} {v}" for k, v in r["why"].items()))
+    no_bass = len(r["bass"]) - q["bass"]["n"]
+    out.append(f"ベースが取れなかった拍: ドラムが取れた {len(r['bass'])} 拍のうち {no_bass}")
     bad = []
     if n < 30:
         bad.append(f"8分音符の組が {n} 個しかない（30 以上ほしい。区間を長く取る）")
@@ -276,16 +286,22 @@ def report(r, name=""):
         bad.append("サックスの位置が散らばりすぎて、決まったノリとは言えない（8分音符が続く区間を選ぶ）")
     if r["why"]["ドラムの拍が取れない"] > 0.25 * r["beats"]:
         bad.append("ドラムの拍が 4 分の 1 以上取れていない（テンポ違いなら --bpm を付ける）")
+    if q["bass"]["n"] < 30:
+        bad.append(f"ベースが {q['bass']['n']} 拍しか取れていない（30 以上ほしい）。ベースの位置とベース基準の遅れ値は使わない")
+    elif q["lag_bass"]["n"] < 30 <= n:
+        bad.append(f"ベース基準の遅れ値は、音が {q['lag_bass']['n']} 個しかない（30 以上ほしい）")
+    if r["hint"] and not abs(bpm / r["hint"] - 1) < 0.1:
+        bad.append(f"--bpm {r['hint']:g} とテンポが合わない（直せるのは半分・倍の数え間違いだけ）")
     out += [f"⚠️ {b}" for b in bad]
     url = None
     if n >= 10:
         clip = lambda x, lo, hi: min(hi, max(lo, x))  # 範囲は index.html の数値欄と同じ
         p = dict(n=name[:40], bpm=round(clip(bpm, 40, 400)), lag=round(clip(q["lag"]["median"], -0.5, 0.5), 3), hane=round(clip(q["hane"]["median"] * 100, 30, 90), 1))
-        if q["bass"]["median"]:
+        if q["bass"]["n"] >= 30 and q["bass"]["median"]:
             p["bl"] = round(clip(q["bass"]["median"], -0.2, 0.2), 3)
         url = "https://yasact.github.io/nori-lab/?" + urllib.parse.urlencode({k: v for k, v in p.items() if v != ""})
         out.append(f"ノリ・ラボで聴く: {url}")
-    return "\n".join(out), dict(bpm=round(float(bpm), 1), beats=r["beats"], excluded=r["why"], warnings=bad, url=url, **q)
+    return "\n".join(out), dict(bpm=round(float(bpm), 1) if np.isfinite(bpm) else None, beats=r["beats"], excluded=r["why"], no_bass=no_bass, warnings=bad, url=url, **q)
 
 
 def seconds(s):
@@ -309,6 +325,8 @@ def main():
         ap.error(f"ファイルがない: {a.audio}")
     if a.end is not None and a.end <= a.start:
         ap.error("--end は --start より後にする")
+    if a.bpm is not None and not 0 < a.bpm < float("inf"):
+        ap.error("--bpm は 0 より大きい数にする")
     s, beats = stems_of(a.audio, a.start, a.end)
     if len(beats) < 8:
         sys.exit("拍が見つからなかった（8 拍未満）")
