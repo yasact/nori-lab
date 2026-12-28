@@ -12,6 +12,8 @@ const SR = 44100, sec = +o.sec;
 // beats: 拍の時刻 [s] の配列。渡すと bpm の代わりに 1 拍ごとの長さを合わせ、録音と同じ位置で鳴らす（listen.py が使う）
 const beats = o.beats && JSON.parse(readFileSync(o.beats, 'utf8'));
 if (beats && !beats.every((b, i) => !i || b > beats[i - 1])) throw new Error('beats は増えていく時刻の配列'); // 間隔 0 だとスケジューラが止まらない
+// shortcut: 先読みが 0.15 秒なので、前ノリが約 0.12 秒を超えると表拍が遅れて鳴る。遅い曲の強い前ノリを測るなら、先読みを延ばす
+if (beats && -o.lag * Math.max(...beats.slice(1).map((b, i) => b - beats[i])) > 0.12) console.warn('⚠️ 前ノリが大きく、ノリラボの表拍が少し遅れて鳴る');
 if (beats) o.bpm = 60 / (beats[1] - beats[0]);
 
 // audio.ts は画面のチェックボックスと実時間の AudioContext を前提にしているので、その 2 つだけ差し替える

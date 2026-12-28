@@ -36,6 +36,7 @@ i.k{display:inline-block;width:12px;height:12px;border-radius:50%;flex:none}
 <div class="row" id="songs"></div>
 <section class="panel">
   <p id="sum"></p>
+  <p id="warn" class="mute" style="white-space:pre-line"></p>
   <canvas id="wave" tabindex="0" aria-label="波形。クリックで移動、ドラッグでループ区間"></canvas>
   <canvas id="over" aria-label="ソロ全体。クリックで移動"></canvas>
   <p class="mute" style="margin-top:8px">上の段が全体の音、下の段が分離したサックス。波形をドラッグするとその区間をループ、クリックでそこへ移動。</p>
@@ -211,8 +212,9 @@ function choose(n) {
   halt(); S.song = n; S.pos = 0; S.loop = null;
   for (const k in cache) if (!k.startsWith(n + '/')) delete cache[k]; // 半分の速さは 1 曲で 160 MB ほどになるので、前の曲は捨てる
   const s = song(), v = s.stats; press($('songs'), n);
-  const sg = x => (x > 0 ? '+' : '') + x.toFixed(2);
-  $('sum').textContent = `${Math.round(v.bpm)} bpm ／ 遅れ値 ${sg(v.lag.median)} 拍（${Math.round(v.lag.median * 6e4 / v.bpm)} ms）／ ハネ値 ${v.hane.median.toFixed(2)} ／ ベース ${sg(v.bass.median)} 拍 ／ 使った音 ${s.used.filter(Boolean).length}、外した音 ${s.used.filter(x => !x).length}`;
+  const sg = x => x == null ? '測れなかった' : (x > 0 ? '+' : '') + x.toFixed(2) + ' 拍';
+  $('sum').textContent = `${Math.round(v.bpm)} bpm ／ 遅れ値 ${sg(v.lag.median)}（${Math.round(v.lag.median * 6e4 / v.bpm)} ms）／ ハネ値 ${v.hane.median.toFixed(2)} ／ ベース ${sg(v.bass.median)} ／ 使った音 ${s.used.filter(Boolean).length}、外した音 ${s.used.filter(x => !x).length}`;
+  $('warn').textContent = v.warnings.map(w => '⚠️ ' + w).join('\n');
   $('credit').textContent = s.credit;
   $('spots').replaceChildren(Object.assign(document.createElement('span'), { className: 'mute', textContent: '聴きどころ（2小節）' }), ...spots(s).map(([name, x]) => { const b = document.createElement('button'); b.textContent = `${name} ${fmt(s.beats[x.i])}`; b.onclick = () => setLoop(span(x.i, 8)); return b; }));
   draw();

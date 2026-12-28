@@ -6,8 +6,9 @@
 
   uv run tools/nori-extract/listen.py songs.json 出力.html
   songs.json: [{"title": "...", "note": "...", "audio": "曲.flac", "start": 87.1, "end": 129.8, "credit": "..."}]
+  "bpm": 180 も書ける（拍を半分や倍に数え間違えたときだけ。nori_extract.py の --bpm と同じ）
 """
-import base64, json, subprocess, sys, tempfile
+import base64, json, os, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -15,6 +16,7 @@ import soundfile as sf
 from nori_extract import SR, analyze, cache_dir, report, seconds, stems_of
 
 HERE = Path(__file__).resolve().parent
+SEPARATE = threading.Lock()  # 分離は 1 曲ずつ。モデルのダウンロードがぶつからず、メモリも食い合わない
 LEAD, MARK = 0.25, 0.10  # 先頭の無音と、その中の目印の位置 [s]。mp3 の頭に付く遅れを、ページが目印で測って取り除く
 
 
@@ -33,8 +35,8 @@ def level(x, rms=0.13):
 
 
 def peaks(x, per_sec=200):
-    n = SR // per_sec
-    p = np.abs(x[:len(x) // n * n]).reshape(-1, n).max(1)
+    # 1 マスは 220.5 サンプル。切り捨てるとソロの後ろほど波形が拍の線からずれるので、境目を毎回計算する
+    p = np.maximum.reduceat(np.abs(x), np.arange(len(x) * per_sec // SR) * SR // per_sec)
     return base64.b64encode(np.uint8(np.clip(p / np.percentile(p, 99.5), 0, 1) * 255)).decode()
 
 
@@ -45,9 +47,14 @@ def song(c):
 
 def build(c, tmp):
     from pedalboard import time_stretch
-    s, beats = stems_of(Path(c["audio"]), c["start"], c["end"])
+    with SEPARATE:
+        s, beats = stems_of(Path(c["audio"]), c["start"], c["end"])
+    if len(beats) < 8:
+        sys.exit(f"{c['title']}: 拍が取れない（{len(beats)} 拍）。区間を見直す")
     a = analyze(s["wind"], s["bass"], s["drums"], beats, c.get("bpm"))
-    text, d = report(a, c["title"])
+    d = report(a, c["title"])[1]
+    if d["lag"]["median"] is None:
+        sys.exit(f"{c['title']}: 使える8分音符の組が 2 つもない。区間を見直す")
     ok = np.isfinite(a["ride"])
     n = np.arange(len(ok))
     fin = np.isfinite(a["pos"])
@@ -83,7 +90,10 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     out = Path(sys.argv[2]).resolve()
-    if subprocess.run(["git", "-C", out.parent, "rev-parse"], capture_output=True).returncode == 0:
+    if not out.parent.is_dir():
+        sys.exit(f"フォルダがない: {out.parent}")
+    git = subprocess.run(["git", "-C", out.parent, "rev-parse"], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    if "not a git repository" not in git.stderr:  # ほかの理由の失敗は、repo の中かもしれないので止める
         sys.exit("出力先が git の repo の中。録音が入るので、repo の外に書く")
     songs = json.loads(Path(sys.argv[1]).read_text())
     with ThreadPoolExecutor(3) as ex:

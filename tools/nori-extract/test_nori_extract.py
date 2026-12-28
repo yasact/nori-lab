@@ -1,10 +1,12 @@
 """音源分離を通さない自己チェック。動かし方は README.md の「確かめ方」"""
+import base64
 import json
 import subprocess
 import tempfile
 from pathlib import Path
 
 import numpy as np
+import listen
 import nori_extract
 from nori_extract import SR, analyze, report, sax_onsets, steady_beats, stems_of
 
@@ -81,4 +83,8 @@ with tempfile.TemporaryDirectory() as tmp:  # 切り出しが途中で失敗し�
         assert not list(Path(tmp).rglob("mix.wav"))
     finally:
         subprocess.run = real
+x = np.zeros(130 * SR, "float32")  # 聴き比べページの波形: 1 秒 200 マスちょうどで、後ろでもずれない
+x[120 * SR:] = 1
+p = np.frombuffer(base64.b64decode(listen.peaks(x)), np.uint8)
+assert len(p) == 26000 and np.argmax(p > 0) == 24000, (len(p), np.argmax(p > 0))
 print("ok")
