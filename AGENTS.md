@@ -29,6 +29,7 @@ import は main → draw → audio → music の一方向。`state` と `logic` 
 - `src/audio.ts`: シンセとスケジューラ、ゆらぎの `swing()`。テストは `audio.test.ts`（swing と音域）
 - `src/draw.ts`: 2拍表示 `#cv` と円 `#dial` の描画、再生中の `loop()`
 - `src/knob.ts`: 音量の SVG ノブ
+- `tools/nori-extract/`: 録音から遅れ値などを測る Python スクリプト（アプリとは別。使い方と精度はその README）
 - `src/main.ts`: 入口。入力のひも付け・プリセット・共有・円のドラッグ・音量・再生
 
 ## 守ること
