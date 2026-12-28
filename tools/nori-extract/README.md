@@ -16,6 +16,19 @@ uv run tools/nori-extract/nori_extract.py 曲.mp3 --start 1:02 --end 2:45 --name
 - `--json`: 結果を JSON で出す
 - 分離した音は `~/.cache/nori-extract/` に置く（消してよい）。録音と分離した音は commit しない
 
+## 耳で確かめる
+
+`listen.py` は、測った拍（右）とサックスの音の頭（左）をクリックで重ねた、聴き比べ用の HTML を 1 ファイルで作る。半分の速さ・ループ・ノリラボの音との切り替えつき。
+
+```
+npm i --no-save node-web-audio-api
+uv run tools/nori-extract/listen.py songs.json ~/Desktop/聴き比べ.html
+```
+
+`songs.json` の形は `listen.py` の頭にある。録音がそのまま入るので、出力は git の repo の外にしか書けない。公開もしない。
+
+クリックと曲のずれは、Chrome と WebKit で最大 0.03 ms、半分の速さで中央値 約 1 ms（3 曲、2026-12-28 に測定）。
+
 ## 測り方
 
 1. 音源分離: ドラムとベースは Demucs（`htdemucs_ft`）、サックスは木管用モデル（`17_HP-Wind_Inst-UVR`）

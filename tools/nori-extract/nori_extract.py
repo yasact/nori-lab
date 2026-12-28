@@ -114,10 +114,14 @@ def load(p):
     return x.mean(1)
 
 
-def stems_of(src, start, end):
+def cache_dir(src, start, end):
     st = src.stat()
-    key = hashlib.sha1(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}|{start}|{end}".encode()).hexdigest()[:16]
-    d = CACHE / key
+    return CACHE / hashlib.sha1(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}|{start}|{end}".encode()).hexdigest()[:16]
+
+
+def stems_of(src, start, end):
+    d = cache_dir(src, start, end)
+    key = d.name
     d.mkdir(parents=True, exist_ok=True)
     mix = d / "mix.wav"
     if not mix.exists():
@@ -249,12 +253,13 @@ def analyze(sax, bass, drums, beats, bpm=None):
             if not pair:
                 why["8分音符2つの形でない（長い音・3連・16分など）"] += last
                 continue
-            rows.append((i, ph[j], ph[k] - ph[j], (st[j] - b[i]) / T[i]))
+            rows.append((i, ph[j], ph[k] - ph[j], (st[j] - b[i]) / T[i], j, k))
         if rows:
             m = float(np.median([r[1] for r in rows]))
-    r = np.array(rows).reshape(-1, 4)
+    r = np.array(rows).reshape(-1, 6)
     return dict(beats=n, bpm=60 / np.nanmedian(T) if ok.any() else np.nan, idx=r[:, 0].astype(int),
-                lag=r[:, 1], hane=r[:, 2], ura=r[:, 1] + r[:, 2], lag_bass=r[:, 3], bass=((b - ride) / T)[ok], why=why, times=times, hint=bpm)
+                lag=r[:, 1], hane=r[:, 2], ura=r[:, 1] + r[:, 2], lag_bass=r[:, 3], bass=((b - ride) / T)[ok], why=why, times=times, hint=bpm,
+                ride=ride, pos=pos, sax=st, used=r[:, 4:].astype(int))
 
 
 def stat(v):

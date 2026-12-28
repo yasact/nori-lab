@@ -1,14 +1,18 @@
 // ノリ・ラボのシンセ（src/audio.ts をそのまま使う）で、正解の分かっている音を wav に書き出す。
 //   npm i --no-save node-web-audio-api
 //   node tools/nori-extract/render-synth.mjs out.wav bpm=180 lag=0.075 hane=60 bl=0.02 yure=0 sec=60 prog=blues
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'vite';
 import { OfflineAudioContext } from 'node-web-audio-api';
 
 const [outPath, ...rest] = process.argv.slice(2);
-if (!outPath || outPath.includes('=')) throw new Error('usage: render-synth.mjs out.wav [bpm=180 lag=0.075 hane=60 bl=0 yure=0 sec=60 prog=blues solo=horn|bass|drums]');
+if (!outPath || outPath.includes('=')) throw new Error('usage: render-synth.mjs out.wav [bpm=180 lag=0.075 hane=60 bl=0 yure=0 sec=60 prog=blues solo=horn|bass|drums beats=拍の時刻.json]');
 const o = { bpm: 180, lag: 0.075, hane: 60, bl: 0, yure: 0, sec: 60, prog: 'blues', solo: '', ...Object.fromEntries(rest.map(a => a.split('='))) };
 const SR = 44100, sec = +o.sec;
+// beats: 拍の時刻 [s] の配列。渡すと bpm の代わりに 1 拍ごとの長さを合わせ、録音と同じ位置で鳴らす（listen.py が使う）
+const beats = o.beats && JSON.parse(readFileSync(o.beats, 'utf8'));
+if (beats && !beats.every((b, i) => !i || b > beats[i - 1])) throw new Error('beats は増えていく時刻の配列'); // 間隔 0 だとスケジューラが止まらない
+if (beats) o.bpm = 60 / (beats[1] - beats[0]);
 
 // audio.ts は画面のチェックボックスと実時間の AudioContext を前提にしているので、その 2 つだけ差し替える
 const on = { 'm-ride': !o.solo || o.solo === 'drums', 'm-hh': !o.solo || o.solo === 'drums', 'm-bass': !o.solo || o.solo === 'bass', 'm-horn': !o.solo || o.solo === 'horn' };
@@ -32,10 +36,20 @@ const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = f => { tick = f; return 0; };
 audio.startScheduler();
 globalThis.setInterval = realSetInterval;
-for (; now < sec - 1; now += 0.025) tick();
+let first; // 最初の拍が鳴る時刻
+for (; now < sec - 1; now += 0.025) {
+  if (beats) {
+    const i = (audio.beatLog.at(-1)?.[1] ?? -1) + 1; // 次に鳴らす拍
+    if (i >= beats.length - 1) break;
+    P.bpm = 60 / (beats[i + 1] - beats[i]);
+  }
+  tick();
+  first ??= audio.beatLog[0]?.[0];
+}
 
 const buf = await audio.ctx.startRendering();
-const [l, r] = [0, 1].map(c => buf.getChannelData(c)), n = l.length;
+const n = buf.length, shift = beats ? Math.round((beats[0] - first) * SR) : 0;
+const [l, r] = [0, 1].map(c => { const d = buf.getChannelData(c); return shift ? Float32Array.from(d, (_, i) => d[i - shift] ?? 0) : d; });
 const wav = Buffer.alloc(44 + n * 4);
 wav.write('RIFF', 0); wav.writeUInt32LE(36 + n * 4, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
 wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(SR, 24); wav.writeUInt32LE(SR * 4, 28);
