@@ -1,2 +1,9 @@
 node_modules
 dist
+# 録音と分離した音は commit しない
+*.wav
+*.mp3
+*.flac
+*.aiff
+*.m4a
+__pycache__
